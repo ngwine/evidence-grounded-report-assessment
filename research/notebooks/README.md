@@ -47,13 +47,15 @@ Tập bổ sung gồm 179 parent `simulated` (văn bản do người viết lạ
 
 ## pan13/ — kiểm tra tổng quát hóa trên PAN13 (KLTN)
 
-Ba notebook cùng giao thức với `simulated_extra/`, chạy trên bản test chính thức của PAN13 Text Alignment (`pan13-text-alignment-test-corpus2-2013-01-21`). Mô hình v1 giữ nguyên, **không huấn luyện lại**.
+Một notebook duy nhất `p1_kaggle_pan13.ipynb`, chạy hết trên Kaggle (bật Internet và GPU T4), cùng giao thức với `simulated_extra/`, trên bản test chính thức của PAN13 Text Alignment (`pan13-text-alignment-test-corpus2-2013-01-21`). Mô hình v1 giữ nguyên, **không huấn luyện lại**.
 
-| Thứ tự | Notebook | Chạy ở đâu | Việc làm |
-|---|---|---|---|
-| 1 | `p1_colab_pan13.ipynb` (Bước 1 đến 4) | Colab | Dựng pool `pan13-test2-v1` bằng profile `pan13-doc`, kiểm tra, nén lên Drive |
-| 2 | `p1_kaggle_pan13_bm25.ipynb` | Kaggle (CPU) | BM25 |
-| 3 | `p1_kaggle_pan13_dense.ipynb` | Kaggle (GPU T4) | Dense (E5) |
-| 4 | `p1_colab_pan13.ipynb` (Bước 6 đến 7) | Colab (GPU) | Chấm bằng v1 và mô hình gốc, bảng theo nhóm, bootstrap |
+| Bước | Việc làm |
+|---|---|
+| 1 đến 2 | Clone nhánh `p1-pan13`, tìm corpus trong dataset đã gắn |
+| 3 đến 4 | Đếm parent, dựng pool `pan13-test2-v1` bằng profile `pan13-doc`, kiểm tra, nén |
+| 5 | Chạy BM25 và Dense (E5) |
+| 6 đến 7 | Dựng ứng viên K = 50, chấm bằng v1 và mô hình gốc, bảng theo nhóm, bootstrap |
+
+Cần gắn hai Kaggle Dataset: corpus PAN13 và thư mục `model_final` của v1. Mọi kết quả nằm trong `/kaggle/working/out`.
 
 Nhãn nhóm (`no-obfuscation`, `random-obfuscation`, `translation-obfuscation`, `summary-obfuscation`) lấy từ tên thư mục cấp một của PAN13. Nhóm `translation` của PAN13 là chuỗi dịch quay về tiếng Anh, không phải xuyên ngôn ngữ như PAN-PC-11. Code cần nhánh `p1-pan13` (có profile `pan13-doc` trong `research/pan_pilot/converter.py`).
