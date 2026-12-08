@@ -249,6 +249,53 @@ def test_pan13_is_labeled_component_diagnostic_with_span_target(tmp_path):
     assert qrel["raw_end"] == source_start + len(source_span)
 
 
+def test_pan13_doc_uses_document_scope_and_folder_group_label(tmp_path):
+    import shutil
+
+    corpus = tmp_path / "pan13-test2"
+    _write_pan_fixture(corpus)
+    shutil.move(
+        str(corpus / "labels" / "03-artificial-high"),
+        str(corpus / "02-no-obfuscation"),
+    )
+    output = tmp_path / "pack"
+
+    convert_pan_pilot(
+        dataset="pan13-doc",
+        input_root=corpus,
+        output_dir=output,
+        dataset_version="test2-extract-v1",
+        max_positive_annotations=5,
+        annotation_type="no-obfuscation",
+    )
+
+    manifest = _read_json(output / "dataset-manifest.json")
+    [qrel] = _read_jsonl(output / "qrels.jsonl")
+    assert manifest["evaluation_role"] == "CORE_SOURCE_RETRIEVAL_DIAGNOSTIC"
+    assert qrel["target_scope"] == "document"
+
+
+def test_pan13_doc_requires_bounded_annotations(tmp_path):
+    corpus = tmp_path / "pan13-test2"
+    _write_pan_fixture(corpus)
+    with pytest.raises(ValueError, match="bounded"):
+        convert_pan_pilot(
+            dataset="pan13-doc",
+            input_root=corpus,
+            output_dir=tmp_path / "pack",
+            dataset_version="test2-extract-v1",
+            max_positive_annotations=None,
+        )
+
+
+def test_folder_group_label_only_for_numbered_top_level_folder():
+    label = pan_converter._folder_group_label
+    assert label("02-no-obfuscation/x.xml") == "no-obfuscation"
+    assert label("05-summary-obfuscation/x.xml") == "summary-obfuscation"
+    assert label("labels/03-artificial-high/x.xml") is None
+    assert label("x.xml") is None
+
+
 def test_sampling_is_seeded_stratified_bounded_and_does_not_read_full_corpus(
     tmp_path, monkeypatch
 ):

@@ -44,3 +44,16 @@ Tập bổ sung gồm 179 parent `simulated` (văn bản do người viết lạ
 - Output được giữ lại ở các notebook để xem kết quả mà không cần chạy (đã bỏ các thanh tiến độ để GitHub hiển thị được). Số liệu chính nằm trong bài báo và trong `docs/benchmarks/`.
 - Các ô của v1 trong notebook Colab đã đóng băng: chạy lại sẽ ghi đè dữ liệu và mô hình v1. Phần 8 chỉ đọc v1 từ `finetune/model_final`, không ghi vào đó.
 - Kết quả thô (`predictions.jsonl`, `metrics.json`, `run_manifest.json`) nằm trong các file zip lưu trên Drive `KLTN/simulated_extra/`; `research/results/` bị `.gitignore` nên không vào repo.
+
+## pan13/ — kiểm tra tổng quát hóa trên PAN13 (KLTN)
+
+Ba notebook cùng giao thức với `simulated_extra/`, chạy trên bản test chính thức của PAN13 Text Alignment (`pan13-text-alignment-test-corpus2-2013-01-21`). Mô hình v1 giữ nguyên, **không huấn luyện lại**.
+
+| Thứ tự | Notebook | Chạy ở đâu | Việc làm |
+|---|---|---|---|
+| 1 | `p1_colab_pan13.ipynb` (Bước 1 đến 4) | Colab | Dựng pool `pan13-test2-v1` bằng profile `pan13-doc`, kiểm tra, nén lên Drive |
+| 2 | `p1_kaggle_pan13_bm25.ipynb` | Kaggle (CPU) | BM25 |
+| 3 | `p1_kaggle_pan13_dense.ipynb` | Kaggle (GPU T4) | Dense (E5) |
+| 4 | `p1_colab_pan13.ipynb` (Bước 6 đến 7) | Colab (GPU) | Chấm bằng v1 và mô hình gốc, bảng theo nhóm, bootstrap |
+
+Nhãn nhóm (`no-obfuscation`, `random-obfuscation`, `translation-obfuscation`, `summary-obfuscation`) lấy từ tên thư mục cấp một của PAN13. Nhóm `translation` của PAN13 là chuỗi dịch quay về tiếng Anh, không phải xuyên ngôn ngữ như PAN-PC-11. Code cần nhánh `p1-pan13` (có profile `pan13-doc` trong `research/pan_pilot/converter.py`).

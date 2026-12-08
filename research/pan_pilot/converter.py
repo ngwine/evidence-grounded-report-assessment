@@ -62,6 +62,30 @@ DATASET_PROFILES = {
             "license": None,
         },
     },
+    # Thêm cho thực nghiệm tổng quát hóa của KLTN (Pipeline 1): giống PAN-PC-11,
+    # truy vấn là cửa sổ của đoạn nghi vấn và đích là TÀI LIỆU nguồn
+    # (target_scope = document). Không thay đổi profile "pan13" (mức đoạn).
+    "pan13-doc": {
+        "dataset_id": "pan13-text-alignment-document-retrieval",
+        "description": (
+            "Annotated suspicious-span to source-document retrieval "
+            "diagnostic on PAN13 Text Alignment; not the official PAN13 "
+            "text-alignment evaluation."
+        ),
+        "evaluation_role": "CORE_SOURCE_RETRIEVAL_DIAGNOSTIC",
+        "result_classification": "COMPONENT_DIAGNOSTIC",
+        "target_scope": "document",
+        "rights_basis": (
+            "RIGHTS_REVIEW_REQUIRED: Zenodo record 3715980 declares no "
+            "license identifier; redistribution is not approved"
+        ),
+        "source": {
+            "provider": "PAN/Webis via Zenodo",
+            "landing_page": "https://zenodo.org/records/3715980",
+            "doi": "10.5281/zenodo.3715980",
+            "license": None,
+        },
+    },
 }
 
 EXPECTED_ARCHIVE_MD5 = {
@@ -70,6 +94,9 @@ EXPECTED_ARCHIVE_MD5 = {
         "pan-plagiarism-corpus-2011.part2.rar": "b23d86c17a47d2bfbdc4c314ea5810df",
     },
     "pan13": {
+        "pan13-text-alignment-test-and-training.zip": "fec7fca7a82193a97fbb97cde7781b63",
+    },
+    "pan13-doc": {
         "pan13-text-alignment-test-and-training.zip": "fec7fca7a82193a97fbb97cde7781b63",
     },
 }
@@ -505,6 +532,25 @@ def _checked_span(text: str, offset: int, length: int, *, label: str) -> tuple[i
     return offset, end
 
 
+_FOLDER_GROUP_RE = re.compile(r"^\d{2}-(?P<label>[a-z][a-z0-9-]*)$", re.IGNORECASE)
+
+
+def _folder_group_label(relative_xml: str) -> str | None:
+    """Return the group label from a PAN13-style top-level folder (``02-no-obfuscation``).
+
+    PAN13 does not mark the obfuscation group reliably in the XML ``type``
+    attribute (``none`` and ``random`` are both ``artificial``), so the group
+    comes from the top-level folder name. Layouts without such a folder (for
+    example PAN-PC-11) return ``None`` and keep the XML ``type``.
+    """
+
+    parts = PurePosixPath(relative_xml).parts
+    if len(parts) < 2:
+        return None
+    match = _FOLDER_GROUP_RE.match(parts[0])
+    return match.group("label").casefold() if match else None
+
+
 def _scan_annotations(index: _CorpusIndex) -> _AnnotationScan:
     """Read XML metadata only; no corpus TXT content is opened here."""
 
@@ -609,7 +655,11 @@ def _scan_annotations(index: _CorpusIndex) -> _AnnotationScan:
                     source_reference=source_reference,
                     source_start=source_offset,
                     source_end=source_offset + source_length,
-                    plagiarism_type=(feature.attrib.get("type") or "").strip() or None,
+                    plagiarism_type=(
+                        _folder_group_label(relative_xml)
+                        or (feature.attrib.get("type") or "").strip()
+                        or None
+                    ),
                 )
             )
 
@@ -1118,8 +1168,10 @@ def convert_pan_pilot(
         )
     ):
         raise ValueError("max_positive_annotations must be null or an integer >= 1")
-    if dataset_key == "pan-pc-11" and max_positive_annotations is None:
-        raise ValueError("PAN-PC-11 requires a bounded max_positive_annotations")
+    if dataset_key in {"pan-pc-11", "pan13-doc"} and max_positive_annotations is None:
+        raise ValueError(
+            f"{dataset_key} requires a bounded max_positive_annotations"
+        )
     if isinstance(max_candidate_documents, bool) or max_candidate_documents < 1:
         raise ValueError("max_candidate_documents must be an integer >= 1")
     if isinstance(seed, bool) or not isinstance(seed, int):
