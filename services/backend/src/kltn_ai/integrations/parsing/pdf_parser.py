@@ -39,9 +39,65 @@ NAV_SECTION_HEADING_RE = re.compile(
 # Dòng có dạng "tiêu đề....số trang" => dòng mục lục
 TOC_LINE_RE = re.compile(r"(?:\.\s?){3,}\s*\d+\s*$")
 
+# Các kiểu dòng mục lục khác ngoài dấu chấm dẫn "....": dấu chấm dẫn dạng khác (· … _), nhiều khoảng trắng/tab
+# trước số trang, hoặc số trang nằm cách xa chữ (hai span cách nhau theo toạ độ x).
+TOC_LEADER_RE = re.compile(r"(?:[.\u00b7\u2022\u2026_]\s?){3,}\s*(?:\d{1,4}|[ivxlcdm]{1,6})\s*$", re.IGNORECASE)
+TOC_SPACED_PAGE_RE = re.compile(r"\S(?:[ \u00a0]{3,}|\t+)(?:\d{1,4}|[ivxlcdm]{1,6})\s*$", re.IGNORECASE)
+TOC_PAGE_TOKEN_RE = re.compile(r"^(?:\d{1,4}|[ivxlcdm]{1,6})$", re.IGNORECASE)
+TOC_GAP_FACTOR = 3.0         # khoảng hở trước số trang tối thiểu = 3 lần cỡ chữ
+NAV_ZONE_SENTENCE_WORDS = 8  # dòng thường từ 8 từ trở lên (không phải dòng mục lục) = đã vào thân bài
+
 # Dòng bắt đầu bằng số thứ tự nhiều cấp (bắt buộc ≥1 dấu chấm)
 # ví dụ: "1.1", "1.1.1"...
 NUMBERED_HEADING_RE = re.compile(r"^(\d+(\.\d+){1,4})\b")
+
+# Bản chặt hơn của NUMBERED_HEADING_RE, dùng để QUYẾT ĐỊNH một dòng có phải heading không:
+# sau số thứ tự (có thể kèm 1 dấu chấm) phải có khoảng trắng rồi một CHỮ CÁI.
+# Nhờ vậy các dòng bắt đầu bằng số thập phân / ngày tháng như "0.85 0.90", "1.2",
+# "12.12.2025", "2.5 lần ..." không bị nhận nhầm thành heading.
+# (Trường hợp "3.14 là hằng số" vẫn khớp -- không phân biệt được chỉ bằng text.)
+NUMBERED_HEADING_STRICT_RE = re.compile(r"^(\d+(\.\d+){1,4})\.?\s+[^\W\d_]")
+
+# Heading thật rất hiếm khi dài hơn số từ này (trên 1 dòng); dòng dài hơn là câu văn
+MAX_HEADING_LINE_WORDS = 15
+
+# Heading đánh số bằng SỐ ĐƠN ("4 Experiments", "1⇥Giới thiệu"): khác "3.2 ..." ở chỗ rất dễ lẫn với câu văn
+# ("5 sinh viên tham gia ..."), nên ngoài chữ còn phải có kiểu chữ nổi hơn thân bài (xem _is_single_number_heading).
+SINGLE_NUMBER_HEADING_RE = re.compile(r"^\d{1,2}[ \t\u00a0]+(?:[^\W\d_]|[(\"“‘\[])")
+SINGLE_NUMBER_HEADING_MIN_SIZE_RATIO = 1.05
+
+
+def _is_single_number_heading(line, body_size):
+    """
+    True nếu dòng là heading số đơn. Cần đủ: bắt đầu bằng 1-2 chữ số + khoảng trắng/tab + chữ cái (hoặc ngoặc/nháy mở),
+    không quá MAX_HEADING_LINE_WORDS từ, không kết thúc bằng "." "," ";" (dấu ":" vẫn được vì kiểu chữ đã nổi hơn
+    thân bài), và CẢ DÒNG cùng in đậm hoặc cùng cỡ chữ lớn hơn thân bài (không chỉ số đứng đầu).
+    """
+    t = line["text"].strip()
+    if not SINGLE_NUMBER_HEADING_RE.match(t) or len(t.split()) > MAX_HEADING_LINE_WORDS:
+        return False
+    if t.endswith((".", ",", ";")):
+        return False
+    return bool(line.get("all_bold")) or line.get("min_size", 0) >= body_size * SINGLE_NUMBER_HEADING_MIN_SIZE_RATIO
+
+# Caption trong PDF: "Bảng 3.2: ...", "Hình 1. ...", "Figure 2 - ...".
+# Chặt hơn CAPTION_TEXT_RE của docx_parser: bắt buộc có dấu phân cách sau số,
+# để không nhận nhầm câu văn như "Bảng 2 cho thấy ..." thành caption.
+PDF_CAPTION_RE = re.compile(
+    r"^(Hình ảnh|Hình|Bảng|Biểu đồ|Sơ đồ|Figure|Table|Chart)\s+\d+(\.\d+)*\s*[:.\-–—]\s*\S",
+    re.IGNORECASE,
+)
+
+# Dòng bắt đầu một gạch đầu dòng: ký hiệu bullet, "-"/"–" + chữ, hoặc "o " + chữ
+# (bullet cấp 2 của Word xuất ra PDF thành chữ "o")
+BULLET_START_RE = re.compile(r"^(?:[•▪●○◦■□►➢✓]|[-–—]\s*[^\W\d_]|o\s+[^\W\d_])")
+
+# Số thứ tự đứng đầu heading, bỏ đi khi dựng section_path (breadcrumb),
+# để khớp với DOCX (DOCX không có số trong text heading)
+HEADING_NUMBER_PREFIX_RE = re.compile(
+    r"^(?:(?:Chương|Chapter|Phần|Part)\s+\d+\s*[:.\-–—]?\s*|\d+(?:\.\d+){1,4}\.?\s+)",
+    re.IGNORECASE,
+)
 
 # Dòng bắt đầu bằng nhãn chương, (Chương|Chapter|Phần|Part) + >= 1 space + >= 1 chữ liên tiếp
 # ví dụ: "Chương|Chapter|Phần|Part 1: Tổng quan", "CHƯƠNG|CHAPTER|PHẦN|PART 1"
@@ -49,6 +105,11 @@ NUMBERED_HEADING_RE = re.compile(r"^(\d+(\.\d+){1,4})\b")
 CHAPTER_LABEL_RE = re.compile(r"^(Chương|Chapter|Phần|Part)\s+\d+\b", re.IGNORECASE)
 
 # Số trang dạng số La Mã đứng riêng 1 dòng (i, ii, iii...) trong mấy trang đầu
+# "Page 3 of 20", "Trang 3/20", "3 / 20", "3 of 20": cả dòng chỉ là số trang kèm tổng số trang (số trang <= tổng số trang)
+PAGE_N_OF_M_RE = re.compile(
+    r"^(?:(?:page|pg\.?|trang)\s*)?(\d{1,4})\s*(?:/|of|trên)\s*(\d{1,4})$", re.IGNORECASE
+)
+
 ROMAN_PAGE_RE = re.compile(
     r"^(?=[mdclxvi])m{0,4}(cm|cd|d?c{0,3})(xc|xl|l?x{0,3})(ix|iv|v?i{0,3})$",
     re.IGNORECASE
@@ -104,14 +165,74 @@ def _normalize(text):
     return normalize_with_mapping(text).text
 
 
-def _sort_page_lines_reading_order(lines, page_width):
+def _layout_box_rank(line, boxes):
+    """Hạng (thứ tự đọc) của khối layout chứa tâm dòng; nhiều khối chồng nhau thì lấy khối nhỏ nhất.
+    Dòng nằm ngoài mọi khối thì gán khối gần nhất."""
+    x0, y0, x1, y1 = line["bbox"]
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    inside = [
+        b for b in boxes
+        if b["bbox"][0] - 1 <= cx <= b["bbox"][2] + 1 and b["bbox"][1] - 1 <= cy <= b["bbox"][3] + 1
+    ]
+    if inside:
+        best = min(inside, key=lambda b: (b["bbox"][2] - b["bbox"][0]) * (b["bbox"][3] - b["bbox"][1]))
+        return best["rank"]
+
+    def dist2(b):
+        bx0, by0, bx1, by1 = b["bbox"]
+        dx = max(bx0 - cx, 0, cx - bx1)
+        dy = max(by0 - cy, 0, cy - by1)
+        return dx * dx + dy * dy
+
+    return min(boxes, key=dist2)["rank"]
+
+
+def load_layout_boxes(json_path):
+    """Đọc file JSON khối layout (do script luu_khoi_layout.py hoặc compute_layout_boxes tạo ra)
+    thành {số trang (từ 1): [khối]}; mỗi khối có `rank` (thứ tự đọc), `bbox`, `boxclass`."""
+    import json
+
+    with open(json_path, encoding="utf8") as f:
+        data = json.load(f)
+    return {p["page_number"]: p["boxes"] for p in data["pages"]}
+
+
+def compute_layout_boxes(file_path):
+    """Chạy mô hình bố cục (gói tùy chọn pymupdf-layout + pymupdf4llm) để lấy khối và thứ tự đọc.
+    Trả về cùng dạng với load_layout_boxes, hoặc None nếu chưa cài gói / mô hình lỗi (khi đó parser
+    dùng cách xếp thứ tự theo luật như cũ). Chậm hơn khoảng 5 lần so với parser thường."""
+    try:
+        import json
+
+        import pymupdf.layout  # noqa: F401  (bật phân tích bố cục)
+        import pymupdf4llm
+
+        data = json.loads(pymupdf4llm.to_json(str(file_path)))
+        return {
+            p["page_number"]: [
+                {"rank": i, "boxclass": b["boxclass"], "bbox": [b["x0"], b["y0"], b["x1"], b["y1"]]}
+                for i, b in enumerate(p["boxes"])
+            ]
+            for p in data["pages"]
+        }
+    except Exception:
+        return None
+
+
+def _sort_page_lines_reading_order(lines, page_width, layout_boxes=None):
     """Return deterministic single- or two-column reading order.
+
+    Nếu có `layout_boxes` (các khối của trang này từ mô hình bố cục) thì sắp theo thứ tự khối, trong khối
+    theo (y, x); chữ vẫn do parser đọc, mô hình chỉ quyết định thứ tự.
 
     PyMuPDF commonly emits each column as a separate block, but sorting every
     line only by ``y`` interleaves left and right columns.  We enable the
     column-major path only when both sides contain at least two narrow lines;
     full-width lines are kept as separators between column bands.
     """
+
+    if layout_boxes and lines:
+        return sorted(lines, key=lambda line: (_layout_box_rank(line, layout_boxes), line["y"], line["x"]))
 
     if len(lines) < 4 or page_width <= 0:
         return sorted(lines, key=lambda line: (line["y"], line["x"]))
@@ -155,6 +276,55 @@ def _sort_page_lines_reading_order(lines, page_width):
     return ordered
 
 
+def _toc_entry_kind(line, in_nav_zone):
+    """Nhận diện dòng mục lục. Trả về "leader" | "spaced" | "gap" hoặc None.
+
+    Dòng có dấu chấm dẫn bị coi là mục lục ở mọi nơi (như trước). Dạng nhiều khoảng trắng/tab và dạng số trang
+    cách xa chữ dễ nhầm với văn bản thường nên chỉ xét khi đang ở ngay sau một tiêu đề điều hướng ("Contents",
+    "Mục lục", "Danh mục hình vẽ"...), tức in_nav_zone là True.
+    """
+    text = line["text"]
+    if TOC_LINE_RE.search(text) or TOC_LEADER_RE.search(text):
+        return "leader"
+    if not in_nav_zone or len(text.split()) < 2:
+        return None
+    if TOC_SPACED_PAGE_RE.search(line.get("raw_text") or text):
+        return "spaced"
+    tail = (line.get("tail_text") or "").strip()
+    if tail and TOC_PAGE_TOKEN_RE.match(tail) and (line.get("tail_gap") or 0) >= TOC_GAP_FACTOR * line["size"]:
+        return "gap"
+    return None
+
+
+def _rows_look_like_toc(rows):
+    """Bảng ≥ 2 hàng mà ô cuối của mọi hàng là số trang (số Ả Rập hoặc La Mã) và ô đầu có chữ: thực chất là mục lục.
+
+    Mục lục dùng tab/khoảng cách xa giữa tiêu đề và số trang thường bị bộ dò bảng không viền nhận thành bảng 2 cột.
+    """
+    rows = [r for r in (rows or []) if r and any((c or "").strip() for c in r)]
+    if len(rows) < 2:
+        return False
+    for row in rows:
+        cells = [(c or "").strip() for c in row]
+        if len(cells) < 2 or not cells[0] or not TOC_PAGE_TOKEN_RE.match(cells[-1]):
+            return False
+    return True
+
+
+def _is_body_start_line(line, skip_after=None):
+    """Dòng đủ giống thân bài để kết thúc vùng bỏ qua mục lục: không kết thúc bằng số trang, và là heading
+    hoặc là câu dài (>= NAV_ZONE_SENTENCE_WORDS từ). Dòng ngắn không có chấm dẫn vẫn có thể là mục lục
+    (vd "2 Input Modes 10") nên chưa kết thúc. Riêng dòng nằm sang trang mới sau dòng mục lục cuối cùng
+    thì chỉ cần không kết thúc bằng số trang là đủ (thân bài toàn dòng ngắn, không có heading)."""
+    text = line["text"]
+    words = text.split()
+    if not words or TOC_PAGE_TOKEN_RE.match(words[-1]):
+        return False
+    if skip_after and line["page"] > skip_after[0]:
+        return True
+    return line["type"] == "heading" or len(words) >= NAV_ZONE_SENTENCE_WORDS
+
+
 def _is_header_footer_candidate(line):
     """Limit repetition filtering to page margins, never repeated body text."""
 
@@ -164,7 +334,7 @@ def _is_header_footer_candidate(line):
     return line["bbox"][1] <= page_height * 0.15 or line["bbox"][3] >= page_height * 0.85
 
 
-def _combine_pdf_lines(lines, *, dehyphenate=False):
+def _combine_pdf_lines(lines, *, dehyphenate=False, preserve_newlines=False):
     """Combine extracted PDF lines while preserving raw offsets and boxes."""
 
     raw_text_parts = []
@@ -190,6 +360,7 @@ def _combine_pdf_lines(lines, *, dehyphenate=False):
     raw_text = "".join(raw_text_parts)
     normalized = normalize_with_mapping(
         raw_text,
+        preserve_newlines=preserve_newlines,
         dehyphenate_line_breaks=dehyphenate,
     )
     boxes = [fragment["bbox"] for fragment in fragments]
@@ -213,10 +384,13 @@ def _build_pdf_element(
     generation_key,
     level=None,
     dehyphenate=False,
+    preserve_newlines=False,
+    extra=None,
 ):
     raw_text, normalized, fragments, bbox = _combine_pdf_lines(
         source_lines,
         dehyphenate=dehyphenate,
+        preserve_newlines=preserve_newlines,
     )
     raw_digest = sha256_text(raw_text)
     source_coordinate = {
@@ -280,7 +454,26 @@ def _build_pdf_element(
     }
     if level is not None:
         element["level"] = level
+    if extra:
+        element.update(extra)
     return element
+
+def _heading_start_match(text):
+    """
+    Trả về ("numbered", match) hoặc ("chapter", match) nếu dòng là điểm bắt đầu heading,
+    ngược lại None. Dòng quá dài hoặc kết thúc bằng "," / ";" bị coi là câu văn.
+    """
+    t = text.strip()
+    if len(t.split()) > MAX_HEADING_LINE_WORDS or t.endswith((",", ";")):
+        return None
+    m = NUMBERED_HEADING_STRICT_RE.match(t)
+    if m:
+        return ("numbered", m)
+    m = CHAPTER_LABEL_RE.match(t)
+    if m:
+        return ("chapter", m)
+    return None
+
 
 def _looks_like_heading_start(text):
     """
@@ -289,8 +482,7 @@ def _looks_like_heading_start(text):
     Dùng để phân biệt 1 dòng heading có phải điểm bắt đầu của 1 heading mới hay không,
     tránh gộp nhầm 2 heading khác nhau làm 1 khi chúng ở gần nhau.
     """
-    t = text.strip()
-    return bool(NUMBERED_HEADING_RE.match(t) or CHAPTER_LABEL_RE.match(t))
+    return _heading_start_match(text) is not None
 
 def _infer_level_from_text(text, fallback_level):
     """
@@ -298,12 +490,412 @@ def _infer_level_from_text(text, fallback_level):
     Nếu text không có số thứ tự, dùng lại cấp độ đã suy luận từ font size (fallback_level).
     Ví dụ: 1.1 => level 2, 1.1.1 => level 3
     """
-    m = NUMBERED_HEADING_RE.match(text.strip())
-    if m:
-        return m.group(1).count(".") + 1
-    if CHAPTER_LABEL_RE.match(text.strip()):
+    found = _heading_start_match(text)
+    if found is not None:
+        kind, m = found
+        if kind == "numbered":
+            return m.group(1).count(".") + 1
         return 1
     return fallback_level
+
+
+def _section_label(text):
+    """
+    Nhãn dùng trong section_path: bỏ số thứ tự đầu heading ("3.2.1 ", "CHƯƠNG 1. ")
+    để khớp với DOCX. Nếu bỏ xong còn rỗng thì giữ nguyên text gốc.
+    """
+    stripped = HEADING_NUMBER_PREFIX_RE.sub("", text.strip(), count=1).strip()
+    return stripped or text
+
+
+def _is_bullet_start(text):
+    return bool(BULLET_START_RE.match(text.strip()))
+
+
+def _clean_table_rows(raw_rows):
+    """
+    Làm sạch kết quả `Table.extract()` của PyMuPDF: ô None (ô gộp) và xuống dòng trong ô thành chuỗi
+    một dòng, bỏ hàng rỗng và cột rỗng hoàn toàn. Trả về list các hàng (mỗi hàng là list chuỗi),
+    hoặc [] nếu bảng không có chữ (bảng chỉ chứa ảnh).
+    """
+    rows = []
+    for raw_row in raw_rows:
+        row = [re.sub(r"\s+", " ", (cell or "")).strip() for cell in raw_row]
+        if any(row):
+            rows.append(row)
+    if not rows:
+        return []
+    width = max(len(row) for row in rows)
+    rows = [row + [""] * (width - len(row)) for row in rows]
+    keep = [j for j in range(width) if any(row[j] for row in rows)]
+    return [[row[j] for j in keep] for row in rows]
+
+
+BORDERLESS_MIN_ROWS = 3         # bảng không viền: tối thiểu số hàng thật
+BORDERLESS_CELL_MAX_WORDS = 12  # ô dài hơn thế là văn xuôi, không phải ô bảng
+BORDERLESS_GAP_FACTOR = 1.5     # khoảng hở giữa 2 span > hệ số × cỡ chữ thì sang ô mới
+BORDERLESS_ANCHOR_TOL = 4.0     # sai lệch x (pt) để coi 2 ô cùng cột
+BORDERLESS_ROW_SAME_Y = 0.3     # hai span cùng hàng nếu lệch đường cơ sở ≤ hệ số × cỡ chữ
+
+
+def _borderless_page_rows(page_dict, exclude_tables):
+    """
+    Gom span của trang thành các hàng (theo đường cơ sở, KHÔNG phân biệt block vì bảng không viền
+    thường được Word xuất theo từng cột/block), mỗi hàng tách thành các ô bằng khoảng hở lớn.
+    Bỏ span nằm trong bảng có viền đã tìm được.
+    """
+    spans = []
+    for block in page_dict["blocks"]:
+        for line in block.get("lines", []):
+            for sp in line.get("spans", []):
+                if not sp.get("text", "").strip():
+                    continue
+                if exclude_tables and _span_in_tables(sp["bbox"], exclude_tables):
+                    continue
+                spans.append(sp)
+    spans.sort(key=lambda sp: (sp["origin"][1], sp["bbox"][0]))
+    groups = []
+    for sp in spans:
+        if groups and abs(sp["origin"][1] - groups[-1][0]["origin"][1]) <= BORDERLESS_ROW_SAME_Y * sp["size"]:
+            groups[-1].append(sp)
+        else:
+            groups.append([sp])
+    rows = []
+    for group in groups:
+        group.sort(key=lambda sp: sp["bbox"][0])
+        cells = []
+        for sp in group:
+            if cells and sp["bbox"][0] - cells[-1]["x1"] <= BORDERLESS_GAP_FACTOR * max(sp["size"], cells[-1]["size"]):
+                gap = sp["bbox"][0] - cells[-1]["x1"]
+                cells[-1]["text"] += (" " if gap > 0.15 * sp["size"] and not cells[-1]["text"].endswith(" ") else "") + sp["text"]
+                cells[-1]["x1"] = sp["bbox"][2]
+            else:
+                cells.append({"text": sp["text"], "x0": sp["bbox"][0], "x1": sp["bbox"][2], "size": sp["size"]})
+        rows.append({
+            "y0": min(sp["bbox"][1] for sp in group),
+            "y1": max(sp["bbox"][3] for sp in group),
+            "size": group[0]["size"],
+            "cells": cells,
+            "text": " ".join(c["text"] for c in cells),
+        })
+    return rows
+
+
+def _find_borderless_tables(page_dict, exclude_tables):
+    """
+    Dò bảng KHÔNG có đường kẻ bằng hình học: ≥3 hàng liên tiếp, mỗi hàng có ≥2 ô (cách nhau bởi
+    khoảng hở lớn), các ô thẳng hàng theo cột. Dòng mục lục (dấu chấm dẫn) và ô dài như văn xuôi bị
+    loại. Hàng chỉ có 1 ô, nằm ngay dưới và thẳng cột với một cột KHÔNG phải cột đầu, được coi là
+    dòng xuống hàng của ô đó (cột đầu bị loại để không nuốt dòng văn xuôi ngay sau bảng).
+    """
+    tables = []
+    run = []            # list hàng; mỗi hàng {"row": ..., "cells_by_col": ...}
+    anchors = []
+
+    def close_run():
+        nonlocal run, anchors
+        real = [r for r in run if not r["continuation"]]
+        if len(real) >= BORDERLESS_MIN_ROWS and len(anchors) >= 2:
+            tables.append(_borderless_table(run, anchors))
+        run, anchors = [], []
+
+    def col_of(x):
+        for k, a in enumerate(anchors):
+            if abs(x - a) <= BORDERLESS_ANCHOR_TOL:
+                return k
+        return None
+
+    for row in _borderless_page_rows(page_dict, exclude_tables):
+        cells = row["cells"]
+        short = all(len(c["text"].split()) <= BORDERLESS_CELL_MAX_WORDS for c in cells)
+        is_row = len(cells) >= 2 and short and not TOC_LINE_RE.search(row["text"])
+        if run and (row["y0"] - run[-1]["y0"]) <= 2.6 * row["size"]:
+            if is_row:
+                matched = sum(1 for c in cells if col_of(c["x0"]) is not None)
+                if matched >= 2 and matched >= 0.6 * len(cells):
+                    for c in cells:
+                        if col_of(c["x0"]) is None:
+                            anchors.append(c["x0"])
+                    run.append({**row, "continuation": False})
+                    continue
+            elif len(cells) == 1 and short and not TOC_LINE_RE.search(row["text"]):
+                k = col_of(cells[0]["x0"])
+                if k is not None and k != 0 and row["y0"] - run[-1]["y0"] <= 1.6 * row["size"]:
+                    run.append({**row, "continuation": True})
+                    continue
+        if run:
+            close_run()
+        if is_row:
+            anchors = [c["x0"] for c in cells]
+            run = [{**row, "continuation": False}]
+    if run:
+        close_run()
+    return tables
+
+
+def _borderless_table(run, anchors):
+    order = sorted(range(len(anchors)), key=lambda k: anchors[k])
+    sorted_anchors = [anchors[k] for k in order]
+
+    def col_of(x):
+        return min(range(len(sorted_anchors)), key=lambda k: abs(sorted_anchors[k] - x))
+
+    rows = []
+    for item in run:
+        if item["continuation"] and rows:
+            cell = item["cells"][0]
+            col = col_of(cell["x0"])
+            rows[-1][col] = (rows[-1][col] + " " + cell["text"]).strip()
+            continue
+        row = [""] * len(sorted_anchors)
+        for cell in item["cells"]:
+            col = col_of(cell["x0"])
+            row[col] = (row[col] + " " + cell["text"]).strip() if row[col] else cell["text"]
+        rows.append(row)
+    x0 = min(c["x0"] for item in run for c in item["cells"])
+    x1 = max(c["x1"] for item in run for c in item["cells"])
+    return {
+        "bbox": (x0, min(r["y0"] for r in run), x1, max(r["y1"] for r in run)),
+        "raw_rows": _clean_table_rows(rows),
+    }
+
+
+WRAPPED_PROSE_END_PUNCT = (".", "!", "?", ":", ";", "…", ")", "”", '"')
+
+
+def _rows_look_like_wrapped_prose(rows, min_cell_chars=25, min_ratio=0.5, min_continued=2):
+    """True nếu "bảng không viền" thật ra là văn xuôi nhiều cột bị gom nhầm: trong một cột, dòng trên chưa
+    kết thúc câu (hoặc kết thúc bằng "-") và dòng dưới bắt đầu bằng chữ thường, tức hai dòng liền nhau là một
+    câu bị xuống dòng chứ không phải hai ô riêng."""
+    width = max((len(r) for r in rows), default=0)
+    for c in range(width):
+        cells = [(r[c] if c < len(r) else "").strip() for r in rows]
+        transitions = continued = 0
+        for above, below in zip(cells, cells[1:]):
+            if not above or not below or len(above) < min_cell_chars:
+                continue
+            transitions += 1
+            if (above.endswith("-") or not above.endswith(WRAPPED_PROSE_END_PUNCT)) and below[:1].islower():
+                continued += 1
+        if continued >= min_continued and transitions and continued / transitions >= min_ratio:
+            return True
+    return False
+
+
+def _find_page_tables(page, page_dict=None):
+    """
+    Tìm bảng trên trang: bảng có đường kẻ bằng `find_tables()`, rồi bảng không viền bằng hình học
+    trên phần chữ còn lại. Trả về list dict {bbox, raw_rows}, theo thứ tự từ trên xuống.
+    Lỗi của PyMuPDF khi dò bảng không được làm hỏng cả file: coi như trang không có bảng.
+    """
+    ruled = _find_ruled_tables(page)
+    if page_dict is None:
+        page_dict = page.get_text("dict")
+    borderless = [
+        t for t in _find_borderless_tables(page_dict, ruled)
+        if t["raw_rows"] and not _rows_look_like_wrapped_prose(t["raw_rows"])
+    ]
+    return sorted(ruled + borderless, key=lambda t: (t["bbox"][1], t["bbox"][0]))
+
+
+def _find_ruled_tables(page):
+    """Bảng có đường kẻ, bằng `find_tables()` của PyMuPDF."""
+    try:
+        found = page.find_tables().tables
+    except (RuntimeError, ValueError, AttributeError):
+        return []
+    tables = []
+    for table in found:
+        try:
+            rows = _clean_table_rows(table.extract())
+        except (RuntimeError, ValueError):
+            continue
+        if rows:
+            tables.append({"bbox": tuple(table.bbox), "raw_rows": rows})
+    return tables
+
+
+SENTENCE_END_CHARS = (".", "!", "?", ":", ";", "…")
+
+
+def _paragraph_continues_next_page(buf, nxt, right_edge, body_size):
+    """
+    True nếu dòng đầu trang sau (nxt) là phần tiếp của đoạn văn đang gộp (buf) bị ngắt qua trang:
+    dòng cuối đoạn nằm sát đáy trang, chạm lề phải (đang xuống dòng giữa chừng) và không kết thúc
+    câu; dòng nxt nằm sát đầu trang kế tiếp.
+    """
+    if buf[0]["type"] != "paragraph" or nxt["page"] != buf[-1]["page"] + 1:
+        return False
+    last = buf[-1]
+    page_height = last["source_lines"][-1].get("page_height") or 0
+    if page_height <= 0:
+        return False
+    if last["bbox"][3] < page_height * 0.8 or nxt["y"] > page_height * 0.25:
+        return False
+    if last["text"].rstrip().endswith(SENTENCE_END_CHARS):
+        return False
+    return last["bbox"][2] >= right_edge - 2 * body_size
+
+
+def _merge_tables_across_pages(entries):
+    """
+    Nối bảng bị ngắt qua trang: bảng cuối trang N và bảng đầu trang N+1 đứng liền nhau trong thứ
+    tự đọc (không có chữ nào ở giữa), cùng lề trái/phải thì là một bảng. Hàng tiêu đề lặp lại ở
+    đầu trang sau (Word "lặp hàng tiêu đề") được bỏ.
+    """
+    merged = []
+    for entry in entries:
+        prev = merged[-1] if merged else None
+        if (
+            prev is not None
+            and prev["type"] == "table"
+            and entry["type"] == "table"
+            and entry["page_index"] == prev["end_page_index"] + 1
+            and prev["end_bottom"] >= entry["source_lines"][0]["page_height"] * 0.85
+            and entry["bbox"][1] <= entry["source_lines"][0]["page_height"] * 0.2
+            and abs(entry["bbox"][0] - prev["bbox"][0]) <= 5
+            and abs(entry["bbox"][2] - prev["bbox"][2]) <= 5
+            and len(entry["raw_rows"][0]) == len(prev["raw_rows"][0])
+        ):
+            rows = entry["raw_rows"]
+            if rows[0] == prev["raw_rows"][0] and len(rows) > 1:
+                rows = rows[1:]
+            piece = dict(entry["source_lines"][0])
+            piece["raw_text"] = piece["text"] = _table_raw_text(rows)
+            prev["raw_rows"] = prev["raw_rows"] + rows
+            prev["source_lines"] = prev["source_lines"] + [piece]
+            prev["end_page_index"] = entry["page_index"]
+            prev["end_bottom"] = entry["bbox"][3]
+            prev["raw_text"] = prev["text"] = _table_raw_text(prev["raw_rows"])
+            continue
+        merged.append(entry)
+    return merged
+
+
+def _table_raw_text(rows):
+    return "\n".join("\t".join(cell.replace("\t", " ") for cell in row) for row in rows)
+
+
+def _span_in_tables(span_bbox, tables):
+    cx = (span_bbox[0] + span_bbox[2]) / 2
+    cy = (span_bbox[1] + span_bbox[3]) / 2
+    return any(
+        t["bbox"][0] - 1 <= cx <= t["bbox"][2] + 1 and t["bbox"][1] - 1 <= cy <= t["bbox"][3] + 1
+        for t in tables
+    )
+
+
+SCRIPT_SIZE_RATIO = 0.85   # span nhỏ hơn cỡ chữ chính tỷ lệ này mới xét là chỉ số trên/dưới
+SCRIPT_SHIFT_RATIO = 0.1   # và lệch đường cơ sở quá tỷ lệ này (× cỡ chữ chính)
+
+
+def _attach_script_groups(groups):
+    """
+    Chỉ số trên/dưới (x_i, x^2) có cỡ chữ nhỏ và lệch y so với chữ chính, nên bước gom theo y
+    tách chúng thành "hàng" riêng. Hàm này gộp lại: một nhóm chỉ gồm span nhỏ được nhập vào nhóm
+    chính cùng block nếu tâm dọc của nó nằm trong khoảng dọc của nhóm chính và nó nằm trong
+    phạm vi ngang của nhóm đó (nhích 1pt).
+    """
+    def stats(g):
+        return {
+            "size": max(sp["size"] for sp in g),
+            "y0": min(sp["bbox"][1] for sp in g),
+            "y1": max(sp["bbox"][3] for sp in g),
+            "x0": min(sp["bbox"][0] for sp in g),
+            "x1": max(sp["bbox"][2] for sp in g),
+            "block": g[0]["block_index"],
+        }
+
+    infos = [stats(g) for g in groups]
+    merged_into = {}
+    for gi, (g, a) in enumerate(zip(groups, infos)):
+        best = None
+        for ci, (c, b) in enumerate(zip(groups, infos)):
+            if ci == gi or ci in merged_into or b["block"] != a["block"]:
+                continue
+            if a["size"] >= b["size"] * SCRIPT_SIZE_RATIO:
+                continue
+            center = (a["y0"] + a["y1"]) / 2
+            if not (b["y0"] <= center <= b["y1"]):
+                continue
+            if not (b["x0"] - 1 <= a["x0"] <= b["x1"] + 1):
+                continue
+            best = ci
+            break
+        if best is not None:
+            merged_into[gi] = best
+    result = []
+    for gi, g in enumerate(groups):
+        if gi in merged_into:
+            continue
+        result.append(list(g))
+    index_of = {id(g): k for k, g in enumerate(result)}
+    for gi, ci in merged_into.items():
+        # ci có thể chính là nhóm đã được giữ lại; tìm nó trong result theo nội dung ban đầu
+        target = groups[ci]
+        for r in result:
+            if r and r[0] is target[0]:
+                r.extend(groups[gi])
+                break
+    return result
+
+
+def _build_line_text(line):
+    """
+    Nối các span của 1 hàng (đã sắp theo x) thành chuỗi. Span nhỏ và lệch đường cơ sở xuống/lên
+    được ghi dạng x_i / x_{i+1} (dưới) và x^2 (trên) để công thức PDF giữ được chỉ số.
+    """
+    main_size = max(sp["size"] for sp in line)
+    mains = [sp for sp in line if sp["size"] >= main_size * SCRIPT_SIZE_RATIO]
+    base_y = mains[0]["origin_y"]
+    for sp in line:
+        sp["script"] = None
+        if sp["size"] < main_size * SCRIPT_SIZE_RATIO:
+            dy = sp["origin_y"] - base_y
+            if dy > SCRIPT_SHIFT_RATIO * main_size:
+                sp["script"] = "_"
+            elif dy < -SCRIPT_SHIFT_RATIO * main_size:
+                sp["script"] = "^"
+    out = ""
+    k = 0
+    while k < len(line):
+        sp = line[k]
+        if sp["script"] is None:
+            sep = "" if k == 0 else _span_separator(out, line[k - 1], sp)
+            out += sep + sp["text"]
+            k += 1
+            continue
+        # gom các span chỉ số liền nhau cùng loại thành 1 cụm
+        run = sp["text"]
+        k += 1
+        while k < len(line) and line[k]["script"] == sp["script"]:
+            run += _span_separator(run, line[k - 1], line[k]) + line[k]["text"]
+            k += 1
+        run = run.strip()
+        if out.endswith(" "):
+            out = out.rstrip(" ")
+        out += sp["script"] + (run if len(run) == 1 else "{" + run + "}")
+    return out
+
+
+def _span_separator(raw_text, prev, cur):
+    """
+    Chuỗi chèn giữa 2 span liền nhau trên cùng 1 hàng: "" hoặc " ".
+    Dựa vào khoảng hở thật giữa 2 span (toạ độ x) thay vì luôn chèn khoảng trắng,
+    để chữ bị tách span giữa chừng (đổi font/đậm) không bị vỡ thành 2 từ.
+    Khi cỡ chữ 2 span khác nhau rõ (chỉ số trên/dưới) giữ cách cũ (chèn khoảng trắng).
+    """
+    if raw_text in ("-", "–", "—"):
+        return " "      # dấu gạch đầu dòng đứng riêng một span: tách khỏi chữ theo sau
+    if raw_text == "" or raw_text.endswith((" ", "-")):
+        return ""
+    if cur["text"][:1].isspace():
+        return ""
+    big = max(prev["size"], cur["size"])
+    if not (prev.get("script") or cur.get("script")) and abs(prev["size"] - cur["size"]) > 0.1 * big:
+        return " "
+    gap = cur["bbox"][0] - prev["bbox"][2]
+    return " " if gap > 0.15 * big else ""
 
 def _strip_page_number(text):
     """
@@ -328,7 +920,7 @@ def _strip_page_number(text):
 
 def extract_pdf_elements(file_path, line_gap_factor=2.0, indent_threshold_factor=1.5,
                          heading_merge_gap_factor=3.0, y_tolerance=2.0,
-                         document_version_id=None):
+                         document_version_id=None, layout_boxes=None):
 
     """
     Tham số:
@@ -340,6 +932,8 @@ def extract_pdf_elements(file_path, line_gap_factor=2.0, indent_threshold_factor
             2 dòng heading liên tiếp để xem có gộp thành 1 heading hay không
         - y_tolerance: sai lệch toạ độ y tối đa (điểm PDF, không nhân cỡ chữ) để
             coi 2 span là cùng 1 hàng ngang
+        - layout_boxes: tùy chọn, {số trang: [khối]} từ load_layout_boxes / compute_layout_boxes.
+            Có thì thứ tự đọc theo khối layout (chữ vẫn do parser đọc); None là xếp theo luật như cũ.
     """
 
     resolved_document_version_id = resolve_document_version_id(
@@ -354,10 +948,20 @@ def extract_pdf_elements(file_path, line_gap_factor=2.0, indent_threshold_factor
         "y_tolerance": y_tolerance,
         "normalization": "unicode-nfkc-zero-width-whitespace",
         "paragraph_dehyphenation": True,
+        "span_spacing": "x-gap-0.15em",
+        "heading_start": "numbered-strict-max15words",
+        "captions": "pdf-caption-regex",
+        "bullets": "split-per-bullet",
+        "section_path_numbers": "stripped",
+        "sub_superscript": "underscore-caret-braces",
+        "tables": "pymupdf-find-tables+borderless-geometry",
+        "cross_page_merge": "paragraph-and-table",
     }
+    if layout_boxes:
+        parser_config["reading_order"] = "layout-boxes"
     parser_spec = build_parser_spec(
         name="pymupdf-layout-parser",
-        version="2.0.0",
+        version="2.1.0",
         config=parser_config,
     )
     generation_key = build_generation_key(
@@ -368,6 +972,8 @@ def extract_pdf_elements(file_path, line_gap_factor=2.0, indent_threshold_factor
     doc = fitz.open(file_path)
     n_pages = len(doc)
     pages_lines = []
+    table_items = []        # bảng tìm được (đã tách khỏi dòng chữ), chèn lại theo thứ tự trang/y
+    image_only_pages = 0    # số trang không có chữ nhưng có ảnh (nghi là trang scan)
 
     for page_index, page in enumerate(doc):
         try:
@@ -382,7 +988,9 @@ def extract_pdf_elements(file_path, line_gap_factor=2.0, indent_threshold_factor
                     # mỗi line có "spans" (list) => các đoạn chữ cùng định dạng trong dòng đó
                         # mỗi span có "text", "size", "flags" (đậm/nghiêng), "bbox" (tọa độ)
         d = page.get_text("dict")
+        page_tables = _find_page_tables(page, d)
         raw_spans = []
+        seen_span_keys = set()  # (chữ, tọa độ) đã gặp: loại span chồng lên nhau (vd chữ trắng đổ bóng dưới chữ thật)
         for block_index, block in enumerate(d["blocks"]):
             for line in block.get("lines", []):
                 for s in line.get("spans", []):
@@ -395,6 +1003,12 @@ def extract_pdf_elements(file_path, line_gap_factor=2.0, indent_threshold_factor
                     cleaned = re.sub(r"[\u200b\u200c\u200d\u2060\ufeff]", "", t)
                     if not cleaned.strip():
                         continue
+                    if page_tables and _span_in_tables(s["bbox"], page_tables):
+                        continue    # chữ trong bảng được đọc riêng thành element `table`
+                    span_key = (cleaned.strip(), tuple(round(v) for v in s["bbox"]))
+                    if span_key in seen_span_keys:
+                        continue    # trùng cả chữ lẫn tọa độ => chỉ giữ 1 bản
+                    seen_span_keys.add(span_key)
                     raw_spans.append({
                         "text": t,
                         "size": s["size"],
@@ -402,6 +1016,7 @@ def extract_pdf_elements(file_path, line_gap_factor=2.0, indent_threshold_factor
                         "x0": s["bbox"][0],
                         "y": s["bbox"][1],
                         "bbox": tuple(s["bbox"]),
+                        "origin_y": s["origin"][1],
                         "block_index": block_index,
                     })
 
@@ -431,18 +1046,17 @@ def extract_pdf_elements(file_path, line_gap_factor=2.0, indent_threshold_factor
         if raw_cur_line:
             raw_line_groups.append(raw_cur_line)
 
+        raw_line_groups = _attach_script_groups(raw_line_groups)
+
         # B2: Trong từng hàng, sắp xếp lại theo x theo chiều từ trái sang phải và lưu các thuộc tính của chúng
         lines = [] # lines (list): lưu các hàng đã hoàn thành
         for line in raw_line_groups:
             line.sort(key=lambda s: s["x0"]) # sắp xếp các span lúc nãy theo x0
-            raw_text = ""
-            size = 0.0
-            bold = False
-            for s in line:
-                sep = "" if (raw_text == "" or raw_text.endswith((" ", "-"))) else " "
-                raw_text = raw_text + sep + s["text"]
-                size = max(size, s["size"])
-                bold = bold or s["bold"]
+            size = max(s["size"] for s in line)
+            bold = any(s["bold"] for s in line)
+            all_bold = all(s["bold"] for s in line if s["text"].strip())
+            min_size = min(s["size"] for s in line if s["text"].strip()) if any(s["text"].strip() for s in line) else size
+            raw_text = _build_line_text(line)
             text = _normalize(raw_text)
             if text:
                 bbox = (
@@ -451,11 +1065,16 @@ def extract_pdf_elements(file_path, line_gap_factor=2.0, indent_threshold_factor
                     max(span["bbox"][2] for span in line),
                     max(span["bbox"][3] for span in line),
                 )
+                tail_gap = line[-1]["bbox"][0] - line[-2]["bbox"][2] if len(line) >= 2 else 0.0
                 lines.append({
                     "raw_text": raw_text,
                     "text": text,
+                    "tail_gap": tail_gap,     # khoảng hở trước span cuối hàng (dùng nhận diện số trang của mục lục)
+                    "tail_text": line[-1]["text"],
                     "size": size,
                     "bold": bold,
+                    "all_bold": all_bold,
+                    "min_size": min_size,
                     "x": line[0]["x0"],
                     "y": line[0]["y"],
                     "bbox": bbox,
@@ -464,8 +1083,20 @@ def extract_pdf_elements(file_path, line_gap_factor=2.0, indent_threshold_factor
                     "page_label": page_label,
                     "page_height": d["height"],
                 })
-        lines = _sort_page_lines_reading_order(lines, d["width"])
+        lines = _sort_page_lines_reading_order(
+            lines, d["width"], (layout_boxes or {}).get(page_index + 1) or None
+        )
         pages_lines.append(lines)
+        for table in page_tables:
+            table_items.append({
+                "page_index": page_index,
+                "page": page_index + 1,
+                "page_label": page_label,
+                "page_height": d["height"],
+                **table,
+            })
+        if not lines and not page_tables and page.get_images():
+            image_only_pages += 1
 
     # Phát hiện Header/Footer
     # tìm các dòng text lặp lại trên phần lớn số trang rồi gán cho repeated_texts.
@@ -522,6 +1153,9 @@ def extract_pdf_elements(file_path, line_gap_factor=2.0, indent_threshold_factor
             return True
         if ROMAN_PAGE_RE.fullmatch(t) and _roman_to_int(t) <= max_roman_value:
             return True
+        m = PAGE_N_OF_M_RE.fullmatch(t)
+        if m and 1 <= int(m.group(1)) <= int(m.group(2)):
+            return True
         return False
 
     size_counter = Counter()    # tìm cỡ chữ xuất hiện nhiều nhất
@@ -532,7 +1166,7 @@ def extract_pdf_elements(file_path, line_gap_factor=2.0, indent_threshold_factor
     for lines in pages_lines:
         for line in lines:
             if not is_repeated_header_footer(line) and not is_page_number_line(line["text"]):
-                size_counter[line["size"]] += 1
+                size_counter[round(line["size"] * 2) / 2] += 1    # gom theo mốc 0.5 điểm: 10.0 / 10.1 / 9.9 là cùng một cỡ
                 x_counter[round(line["x"])] += 1
     body_size = size_counter.most_common(1)[0][0] if size_counter else 13.0
     body_left_x = x_counter.most_common(1)[0][0] if x_counter else 0
@@ -541,6 +1175,10 @@ def extract_pdf_elements(file_path, line_gap_factor=2.0, indent_threshold_factor
         for x, count in x_counter.most_common(4)
         if count >= 2
     ] or [body_left_x]
+
+    # lề phải của nội dung: phân vị 90 của toạ độ x phải các dòng (bỏ qua dòng ngắn cuối đoạn)
+    right_xs = sorted(l["bbox"][2] for lines in pages_lines for l in lines)
+    right_edge = right_xs[int(0.9 * (len(right_xs) - 1))] if right_xs else 0.0
 
     def classify(size, bold):
         """
@@ -556,6 +1194,30 @@ def extract_pdf_elements(file_path, line_gap_factor=2.0, indent_threshold_factor
             return "heading", 2
         return "paragraph", None
 
+    # lề phải của từng cột chữ (trang, x làm tròn): dùng để biết một dòng có "đầy" hết bề rộng khối chữ không
+    right_by_column = {}    # điền khi dùng lần đầu, lúc clean_lines đã dựng xong
+
+    def column_right(page, x):
+        if not right_by_column:
+            for cl in clean_lines:
+                key = (cl["page"], round(cl["x"]))
+                right_by_column[key] = max(right_by_column.get(key, 0.0), cl["bbox"][2])
+        return right_by_column.get((page, round(x)))
+
+    def continues_aligned_block(prev, nxt):
+        """Khối chữ nằm lệch xa lề trái chung (khung trong hình, ô bên phải...): dòng dưới thẳng hàng với dòng
+        trên và dòng trên đã chạy gần hết bề rộng khối (câu tự xuống dòng) thì là cùng một đoạn, dù cả khối
+        cách xa lề chuẩn. Dòng ngắn (mục danh sách, mã hàng...) kết thúc sớm nên không được nối."""
+        if abs(nxt["x"] - prev["x"]) > 0.5 * body_size or nxt["page"] != prev["page"]:
+            return False
+        block_right = column_right(prev["page"], prev["x"]) or prev["bbox"][2]
+        full_width = block_right - prev["x"]
+        prev_is_full = full_width > 0 and (prev["bbox"][2] - prev["bbox"][0]) >= 0.8 * full_width
+        # câu đang viết dở: dòng dưới bắt đầu bằng chữ thường (hoặc dòng trên kết thúc bằng dấu gạch nối);
+        # danh sách mục dài bằng nhau nhưng mỗi mục viết hoa/mã riêng thì không bị nối
+        sentence_goes_on = nxt["text"][:1].islower() or prev["text"].rstrip().endswith("-")
+        return prev_is_full and sentence_goes_on
+
     def is_indented(x):
         """
         Xét xem một dòng có đang thụt lùi đầu dòng hay không
@@ -565,6 +1227,7 @@ def extract_pdf_elements(file_path, line_gap_factor=2.0, indent_threshold_factor
 
     # Lọc rác (header/footer, số trang, nội dung trong mục lục) + phân loại heading/paragraph
     clean_lines = []
+    nav_zone = None     # vùng ngay sau tiêu đề điều hướng: {"page", "last": (trang, y) của dòng mục lục cuối cùng}
     for lines in pages_lines:
         for line in lines:
             text = line["text"]
@@ -573,18 +1236,35 @@ def extract_pdf_elements(file_path, line_gap_factor=2.0, indent_threshold_factor
             if not text or is_repeated_header_footer(line) or is_page_number_line(text):
                 continue
 
-            # Nếu text là nội dung trong mục lục thì bỏ qua, không phân loại heading
-            if TOC_LINE_RE.search(text):
+            # Nếu text là nội dung trong mục lục thì bỏ qua, không phân loại heading.
+            # Dòng vẫn được đọc ra nhưng không đưa vào elements; vị trí dòng mục lục cuối cùng được ghi lại để
+            # biết khi nào hết mục lục (xem nav_zone và skip_after ở vòng dựng element).
+            if _toc_entry_kind(line, nav_zone is not None):
+                if nav_zone is not None:
+                    nav_zone["last"] = (line["page"], line["y"])
                 continue
+
+            # Vùng mục lục kết thúc khi gặp dòng không phải mục lục ở trang sau dòng mục lục cuối cùng
+            # (hoặc quá 1 trang sau tiêu đề mà chưa thấy dòng mục lục nào). Không đóng vùng chỉ vì gặp một câu dài,
+            # vì chú thích cuối trang cũng nằm trên trang mục lục.
+            if nav_zone is not None and not NAV_SECTION_HEADING_RE.match(text):
+                last_page = nav_zone["last"][0] if nav_zone["last"] else nav_zone["page"] + 1
+                if line["page"] > last_page:
+                    nav_zone = None
+            if NAV_SECTION_HEADING_RE.match(text):
+                nav_zone = {"page": line["page"], "last": None}
 
             # etype = heading/paragraph/caption, level = số cấp của heading/None
             # do đoạn này mình có xét đoạn văn có phải là heading hay không rồi => gán etype là heading luôn
             if _looks_like_heading_start(text):
                 etype, level = "heading", _infer_level_from_text(text, 1)
                 # print(f"_looks_like_heading_start: {text, etype, level}")
+            elif _is_single_number_heading(line, body_size):
+                etype, level = "heading", 1
+            elif PDF_CAPTION_RE.match(text):
+                etype, level = "caption", None
             else:
                 etype, level = classify(line["size"], line["bold"])
-                # print(f"not_looks_like_heading_start: {text, etype, level}")
             clean_lines.append({
                 "page_index": line["page_index"],
                 "page": line["page"],
@@ -597,6 +1277,7 @@ def extract_pdf_elements(file_path, line_gap_factor=2.0, indent_threshold_factor
                 "text": text,
                 "type": etype,
                 "level": level,
+                "nav_zone": nav_zone if NAV_SECTION_HEADING_RE.match(text) else None,
                 "source_lines": [line],
             })
 
@@ -664,11 +1345,54 @@ def extract_pdf_elements(file_path, line_gap_factor=2.0, indent_threshold_factor
             "raw_text": "\n".join(line["raw_text"] for line in source_lines),
             "text": merged_normalized.text,
             "type": "heading", "level": min(g["level"] for g in cur_heading),
+            "nav_zone": next((g.get("nav_zone") for g in cur_heading if g.get("nav_zone")), None),
             "source_lines": source_lines,
         })
         i = j
 
     clean_lines = merged_lines
+
+    # Chèn các bảng vào đúng vị trí đọc (theo trang rồi toạ độ y trên cùng của bảng)
+    for item in table_items:
+        bbox = item["bbox"]
+        raw_text = _table_raw_text(item["raw_rows"])
+        pseudo = {
+            "raw_text": raw_text,
+            "text": raw_text,
+            "size": body_size,
+            "bold": False,
+            "x": bbox[0],
+            "y": bbox[1],
+            "bbox": tuple(bbox),
+            "page_index": item["page_index"],
+            "page": item["page"],
+            "page_label": item["page_label"],
+            "page_height": item["page_height"],
+        }
+        entry = {
+            "page_index": item["page_index"],
+            "page": item["page"],
+            "page_label": item["page_label"],
+            "y": bbox[1],
+            "x": bbox[0],
+            "size": body_size,
+            "bbox": tuple(bbox),
+            "raw_text": raw_text,
+            "text": raw_text,
+            "type": "table",
+            "level": None,
+            "source_lines": [pseudo],
+            "raw_rows": item["raw_rows"],
+            "end_page_index": item["page_index"],
+            "end_bottom": bbox[3],
+        }
+        position = len(clean_lines)
+        for k, existing in enumerate(clean_lines):
+            if (existing["page_index"], existing["y"]) > (item["page_index"], bbox[1]):
+                position = k
+                break
+        clean_lines.insert(position, entry)
+    clean_lines = _merge_tables_across_pages(clean_lines)
 
     # Xây dựng elements cuối cùng:
         # heading cập nhật section_path, paragraph gộp theo đoạn văn hoàn chỉnh,
@@ -678,6 +1402,7 @@ def extract_pdf_elements(file_path, line_gap_factor=2.0, indent_threshold_factor
     skip_nav_section = False    # dùng để lọc nội dung điều hướng bên trong mục lục, danh mục bảng biểu/hình vẽ
                                 # nếu True là đang trong nội dung của mục lục, danh mục bảng biểu/hình vẽ
                                 # => bỏ qua nội dung đó => không thêm nó vào elements
+    skip_after = None   # (trang, y) của dòng mục lục cuối cùng; nội dung nằm sau vị trí này là thân bài, hết bỏ qua
     skip_level = None   # lưu level của heading hiện tại
                         # => nếu gặp heading tiếp theo, so sánh
                         # nếu level của heading đó <= skip_level
@@ -698,6 +1423,9 @@ def extract_pdf_elements(file_path, line_gap_factor=2.0, indent_threshold_factor
             #  Kiểm tra có nên thoát khỏi chế độ skip không
             if skip_nav_section and level <= skip_level:
                 skip_nav_section = False
+            # heading nằm sau dòng mục lục cuối cùng là heading của thân bài, kể cả khi cấp thấp hơn tiêu đề mục lục
+            if skip_nav_section and skip_after and (line["page"], line["y"]) > skip_after and _is_body_start_line(line, skip_after):
+                skip_nav_section = False
 
             # Xây section_path
                 # 1. giữ lại section_path có level < level hiện tại => heading cùng cấp/sâu hơn bị loại vì đã hết phạm vi
@@ -707,7 +1435,7 @@ def extract_pdf_elements(file_path, line_gap_factor=2.0, indent_threshold_factor
 
             # Thêm heading vào elements. ``section_path`` của heading chỉ chứa
             # các heading cha để giữ tương thích với schema cũ.
-            heading_path = [s[1] for s in section_path[:-1]]
+            heading_path = [_section_label(s[1]) for s in section_path[:-1]]
             elements.append(_build_pdf_element(
                 element_type="heading",
                 source_lines=line["source_lines"],
@@ -724,12 +1452,39 @@ def extract_pdf_elements(file_path, line_gap_factor=2.0, indent_threshold_factor
             if NAV_SECTION_HEADING_RE.match(line["text"]):
                 skip_nav_section = True
                 skip_level = level
+                skip_after = (line.get("nav_zone") or {}).get("last")
             i += 1
 
         # Nếu không phải là heading
         else:
             # Bỏ qua nội dung của nav_section
             if skip_nav_section:
+                if line["type"] == "table" and _rows_look_like_toc(line.get("raw_rows")):
+                    # mục lục bị nhận thành bảng (số trang cách xa chữ): bỏ qua, và coi đó là dòng mục lục cuối cùng
+                    skip_after = (line.get("end_page_index", line["page_index"]) + 1, line.get("end_bottom", line["y"]))
+                    i += 1
+                    continue
+                if skip_after and (line["page"], line["y"]) > skip_after and _is_body_start_line(line, skip_after):
+                    skip_nav_section = False    # đã qua dòng mục lục cuối cùng và gặp thân bài: đọc bình thường
+                else:
+                    i += 1
+                    continue
+            if line["type"] == "table":
+                rows = line["raw_rows"]
+                elements.append(_build_pdf_element(
+                    element_type="table",
+                    source_lines=line["source_lines"],
+                    section_path=[_section_label(s[1]) for s in section_path],
+                    order=len(elements),
+                    document_version_id=resolved_document_version_id,
+                    parser_spec=parser_spec,
+                    generation_key=generation_key,
+                    preserve_newlines=True,
+                    extra={
+                        "raw_rows": rows,
+                        "rows": [[_normalize(cell) for cell in row] for row in rows],
+                    },
+                ))
                 i += 1
                 continue
             buf = [line]    # buffer (list): lưu trữ các dòng đang nghi ngờ thuộc cùng 1 đoạn văn
@@ -748,7 +1503,24 @@ def extract_pdf_elements(file_path, line_gap_factor=2.0, indent_threshold_factor
                 line_gap = nxt["y"] - buf[-1]["y"] if same_page else None
                 normal_gap = buf[-1]["size"] * line_gap_factor
                 gap_ok = same_page and line_gap is not None and 0 < line_gap <= normal_gap
-                if nxt["type"] == "paragraph" and gap_ok and not is_indented(nxt["x"]):
+                cross_page_ok = (not same_page) and _paragraph_continues_next_page(
+                    buf, nxt, right_edge, body_size
+                )
+                continues = (
+                    nxt["type"] == "paragraph"
+                    and (gap_ok or cross_page_ok)
+                    and (not is_indented(nxt["x"]) or continues_aligned_block(buf[-1], nxt))
+                )
+                if continues and _is_bullet_start(nxt["text"]):
+                    continues = False
+                if continues and buf[0]["type"] == "caption":
+                    # caption chỉ kéo sang dòng sau nếu dòng trước đã chạm lề phải
+                    # (caption ngắn đứng riêng 1 dòng, đoạn văn ngay sau nó là đoạn khác)
+                    continues = (
+                        buf[-1]["bbox"][2] >= right_edge - 2 * body_size
+                        and abs(buf[-1]["size"] - nxt["size"]) < 0.5
+                    )
+                if continues:
                     buf.append(nxt)
                     j += 1
                 else:
@@ -762,9 +1534,9 @@ def extract_pdf_elements(file_path, line_gap_factor=2.0, indent_threshold_factor
                 for source_line in paragraph_line["source_lines"]
             ]
             elements.append(_build_pdf_element(
-                element_type="paragraph",
+                element_type=buf[0]["type"],
                 source_lines=source_lines,
-                section_path=[s[1] for s in section_path],
+                section_path=[_section_label(s[1]) for s in section_path],
                 order=len(elements),
                 document_version_id=resolved_document_version_id,
                 parser_spec=parser_spec,
@@ -788,4 +1560,9 @@ def extract_pdf_elements(file_path, line_gap_factor=2.0, indent_threshold_factor
         element["order"] = len(unique_elements)
         unique_elements.append(element)
         first_by_key[element["element_key"]] = element
+    if not unique_elements:
+        raise ValueError(
+            f"PDF has no extractable text elements (pages={n_pages}, "
+            f"image_only_pages={image_only_pages}); a scanned PDF needs OCR first"
+        )
     return unique_elements

@@ -17,9 +17,9 @@
           "heading": 4,
           "paragraph": 4
         },
-        "chunk_count": 3,
+        "chunk_count": 4,
         "chunk_type_counts": {
-          "text": 3
+          "text": 4
         },
         "heading_texts": [
           "CHUONG 1: TONG QUAN DE TAI",
@@ -28,8 +28,8 @@
           "CHUONG 2: CO SO LY THUYET"
         ],
         "page_indices": [0, 1],
-        "max_chunk_tokens": 66,
-        "output_sha256": "9aa94c314b9bbf3027291dfcfeaa2941ae3f2f1f702dc9ae560da56d46a559a2",
+        "max_chunk_tokens": 44,
+        "output_sha256": "ac507fca2478dc5b1292e207179f185f5da9b6ae3db7593a498ab823cd4c8d67",
         "coverage": {
           "content_element_count": 4,
           "expected_normalized_characters": 443,
@@ -52,10 +52,10 @@
           "paragraph": 6,
           "table": 1
         },
-        "chunk_count": 5,
+        "chunk_count": 6,
         "chunk_type_counts": {
           "table": 1,
-          "text": 4
+          "text": 5
         },
         "heading_texts": [
           "CHƯƠNG 1: TỔNG QUAN ĐỀ TÀI",
@@ -64,8 +64,8 @@
           "CHƯƠNG 2: CƠ SỞ LÝ THUYẾT"
         ],
         "page_indices": [],
-        "max_chunk_tokens": 68,
-        "output_sha256": "174b250be750abc8e358eba63e6ee3962d797066bc9c5d1142cf630352a5b807",
+        "max_chunk_tokens": 46,
+        "output_sha256": "1edfd7e4726a5fb32056d5b8d3424377e8284f98520382512d78641a822e0536",
         "coverage": {
           "content_element_count": 7,
           "expected_normalized_characters": 512,
