@@ -258,3 +258,115 @@ def test_invalid_config_mixed_versions_and_duplicate_element_keys_fail_closed():
     duplicate["locator"]["block_index"] = 99
     with pytest.raises(ValueError, match="element_key values must be unique"):
         chunk_elements([one, duplicate])
+
+
+# ---------- chunker 2.1.0: ranh giới tự nhiên khi phải cắt, gộp chunk nhỏ theo mục đầy đủ ----------
+
+from src.kltn_ai.integrations.indexing.chunking import _sentence_starts  # noqa: E402
+
+
+def _words(text: str) -> list[str]:
+    return text.split()
+
+
+def test_bang_dai_chi_cat_o_ranh_gioi_hang_khi_moi_hang_vua_ngan_sach():
+    rows = [f"hang{i}\tgia tri a{i} gia tri b{i} gia tri c{i}" for i in range(10)]   # moi hang 8 tu
+    element = _element("\n".join(rows), block_index=0, element_type="table",
+                       section_path=["Bang"], preserve_newlines=True)
+    chunks = chunk_elements([element], max_tokens=30, min_tokens=0)   # 30 token ~ 23 tu: toi da 2 hang
+    expected_rows = [" ".join(row.split()) for row in rows]
+    assert len(chunks) > 1
+    seen = []
+    for chunk in chunks:
+        lines = chunk["normalized_text"].strip().split("\n")
+        assert all(line in expected_rows for line in lines), lines    # khong dong nao bi cat giua hang
+        seen.extend(lines)
+    assert seen == expected_rows                                      # du hang, dung thu tu, khong lap
+
+
+def test_hang_bang_qua_dai_van_bi_cat_theo_tu_va_khong_mat_chu():
+    long_row = "hangdai\t" + " ".join(f"o{j}" for j in range(60))
+    element = _element("\n".join(["a\tb", long_row, "c\td"]), block_index=0, element_type="table",
+                       section_path=["Bang"], preserve_newlines=True)
+    chunks = chunk_elements([element], max_tokens=15, min_tokens=0)
+    assert all(chunk["token_count"] <= 15 for chunk in chunks)
+    assert _words(" ".join(chunk["normalized_text"] for chunk in chunks)) == _words(element["normalized_text"])
+
+
+def test_hai_muc_con_khac_nhau_khong_bi_gop_du_deu_ngan():
+    first = _element("Doan ngan thuoc muc con mot.", block_index=0, section_path=["Chuong 1", "Muc 1.1"])
+    second = _element("Doan ngan thuoc muc con hai.", block_index=1, section_path=["Chuong 1", "Muc 1.2"])
+    chunks = chunk_elements([first, second], max_tokens=400, min_tokens=40)
+    assert len(chunks) == 2
+    assert [chunk["normalized_text"] for chunk in chunks] == [first["normalized_text"], second["normalized_text"]]
+
+
+def test_hai_doan_ngan_cung_muc_van_duoc_gop():
+    first = _element("Doan ngan thu nhat.", block_index=0, section_path=["Chuong 1", "Muc 1.1"])
+    second = _element("Doan ngan thu hai.", block_index=1, section_path=["Chuong 1", "Muc 1.1"])
+    assert len(chunk_elements([first, second], max_tokens=400, min_tokens=40)) == 1
+
+
+def test_doan_van_dai_cat_o_dau_cau_thay_vi_giua_cau():
+    sentences = [f"Cau so {i} noi ve mot y rieng biet trong bao cao nay cua nhom." for i in range(8)]   # moi cau 14 tu
+    element = _element(" ".join(sentences), block_index=0, section_path=["Muc"])
+    chunks = chunk_elements([element], max_tokens=50, min_tokens=0)       # 50 token ~ 38 tu: cat theo tu se roi giua cau thu 3
+    assert len(chunks) > 1
+    for chunk in chunks:
+        text = chunk["normalized_text"].strip()
+        assert text.startswith("Cau so") and text.endswith("nhom."), text
+    assert _words(" ".join(chunk["normalized_text"] for chunk in chunks)) == _words(element["normalized_text"])
+
+
+def test_khong_coi_viet_tat_so_thap_phan_va_nhan_hinh_la_het_cau():
+    text = "Ket qua la 3.14 theo TS. Nguyen Van Anh. Hinh anh 12: Mo ta mau. Cau cuoi cung o day."
+    starts = _sentence_starts(text, 0, len(text))
+    assert [text[position:position + 4] for position in starts] == ["Hinh", "Cau "]
+
+
+def test_dau_cau_qua_som_khong_duoc_dung_de_cat_ra_chunk_qua_nho():
+    text = "Mot. " + " ".join(f"tu{j}" for j in range(80)) + "."
+    element = _element(text, block_index=0, section_path=["Muc"])
+    chunks = chunk_elements([element], max_tokens=50, min_tokens=0)
+    assert chunks[0]["token_count"] >= 0.4 * 50
+    assert all(chunk["token_count"] <= 50 for chunk in chunks)
+    assert _words(" ".join(chunk["normalized_text"] for chunk in chunks)) == _words(element["normalized_text"])
+
+
+def test_cau_dai_hon_ngan_sach_van_duoc_cat_theo_tu():
+    element = _element(" ".join(f"tu{j}" for j in range(100)) + ".", block_index=0, section_path=["Muc"])
+    chunks = chunk_elements([element], max_tokens=30, min_tokens=0)
+    assert len(chunks) > 1 and all(chunk["token_count"] <= 30 for chunk in chunks)
+    assert _words(" ".join(chunk["normalized_text"] for chunk in chunks)) == _words(element["normalized_text"])
+
+
+def _table_element_with_rows(rows, **kwargs):
+    raw_text = "\n".join("\t".join(row) for row in rows)
+    element = _element(raw_text, block_index=9, element_type="table", section_path=["Bảng"], preserve_newlines=True)
+    element["raw_rows"] = [list(row) for row in rows]
+    return element
+
+
+def test_table_splits_at_real_row_start_not_at_line_break_inside_a_cell():
+    # Hàng 3 có ô nhiều dòng; điểm cắt phải rơi vào đầu hàng 3, không rơi vào dòng thứ hai trong ô.
+    rows = [
+        ["01", "một hai ba bốn năm sáu bảy tám chín mười mười_một mười_hai"],
+        ["02", "a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12"],
+        ["03", "b1 b2\nb3 b4 b5 b6 b7\nb8 b9 b10 b11 b12 b13 b14"],
+    ]
+    element = _table_element_with_rows(rows)
+    chunks = chunk_elements([element], max_tokens=40, min_tokens=0)
+    texts = [chunk["normalized_text"] for chunk in chunks]
+    assert len(chunks) >= 2
+    assert texts[0].rstrip().endswith("a12")       # chunk đầu kết thúc đúng cuối hàng 2
+    assert texts[1].startswith("03")               # chunk sau bắt đầu đúng đầu hàng 3
+    assert "".join(texts).replace("\n", "").replace(" ", "") == element["normalized_text"].replace("\n", "").replace(" ", "")
+
+
+def test_table_without_matching_raw_rows_falls_back_to_line_breaks():
+    rows = [["01", "x1 x2 x3 x4 x5 x6 x7 x8 x9 x10"], ["02", "y1 y2 y3 y4 y5 y6 y7 y8 y9 y10"]]
+    element = _table_element_with_rows(rows)
+    element["raw_rows"] = [["khác", "hẳn"]]        # không khớp raw_text -> không dùng
+    chunks = chunk_elements([element], max_tokens=14, min_tokens=0)
+    assert chunks[0]["normalized_text"].rstrip().endswith("x10")
+    assert chunks[1]["normalized_text"].startswith("02")

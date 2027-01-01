@@ -12,6 +12,7 @@ summary for filtering and display.
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from copy import deepcopy
 from dataclasses import dataclass
 import hashlib
@@ -22,7 +23,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 CHUNK_SCHEMA_VERSION = 2
 CHUNKER_NAME = "structure-aware-provenance-chunker"
-CHUNKER_VERSION = "2.0.0"
+CHUNKER_VERSION = "2.2.0"
 NORMALIZATION_MAP_VERSION = 1
 _TEXT_ELEMENT_TYPES = {"paragraph", "caption", "reference", "list", "text"}
 
@@ -249,6 +250,9 @@ class _PreparedElement:
     section_path: list[str]
     locator: dict[str, Any]
     source_ref: Any
+    # Offsets (in normalized_text) where a real table row starts, taken from the parser's
+    # ``raw_rows`` when they reproduce raw_text exactly.  ``None`` -> fall back to newlines.
+    row_starts: tuple[int, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -265,6 +269,38 @@ class _Piece:
     section_path: list[str]
     locator: dict[str, Any]
     source_ref: Any
+
+
+def _real_row_starts(
+    element_type: str,
+    raw_rows: Any,
+    raw_text: str,
+    char_map: Sequence[Sequence[int]],
+) -> tuple[int, ...] | None:
+    """Normalized offsets of real table-row starts, or ``None`` when they cannot be trusted.
+
+    A cell may contain line breaks, so a newline in the text is not always a row boundary.  The
+    parser's ``raw_rows`` (cells per row) give the true rows; they are used only when
+    ``"\n".join("\t".join(row))`` reproduces ``raw_text`` exactly.
+    """
+
+    if element_type != "table" or not isinstance(raw_rows, Sequence) or isinstance(raw_rows, str):
+        return None
+    try:
+        rows = ["\t".join(row) for row in raw_rows]
+    except TypeError:
+        return None
+    if "\n".join(rows) != raw_text:
+        return None
+    starts: list[int] = []
+    raw_offset = 0
+    char_raw_starts = [span[0] for span in char_map]
+    for row in rows[:-1]:
+        raw_offset += len(row) + 1
+        normalized_offset = bisect_left(char_raw_starts, raw_offset)
+        if 0 < normalized_offset < len(char_map) and (not starts or normalized_offset > starts[-1]):
+            starts.append(normalized_offset)
+    return tuple(starts)
 
 
 def _prepare_element(element: Mapping[str, Any], element_index: int) -> _PreparedElement:
@@ -363,11 +399,65 @@ def _prepare_element(element: Mapping[str, Any], element_index: int) -> _Prepare
         section_path=section_path,
         locator=locator,
         source_ref=source_ref,
+        row_starts=_real_row_starts(element_type, element.get("raw_rows"), raw_text, char_map),
     )
 
 
-def _split_normalized_ranges(text: str, max_tokens: int) -> list[tuple[int, int]]:
-    """Split on word boundaries while covering the input exactly once."""
+# A sentence ends at . ! ? or … (optionally followed by closing quotes/brackets) after a word of at least three
+# characters (so "TS." or "vd." are not treated as sentence ends), followed by whitespace and then a capital
+# letter, a digit or an opening quote/bracket.  "3.14" and "Hình ảnh 12:" never match.
+_SENTENCE_END_RE = re.compile(r"(?<=\w{3})[.!?\u2026][\"\u201d\u2019)\]]*\s+")
+_SENTENCE_OPENERS = "\"\u201c\u2018([\u00ab"
+MIN_PROSE_PIECE_FRACTION = 0.4
+
+
+def _row_starts(text: str, lo: int, hi: int) -> list[int]:
+    """Offsets in (lo, hi] where a new table row starts (the character after a newline)."""
+
+    starts = []
+    position = text.find("\n", lo, hi)
+    while position != -1:
+        after = position + 1
+        while after < len(text) and text[after].isspace():
+            after += 1
+        if lo < after <= hi:
+            starts.append(after)
+        position = text.find("\n", position + 1, hi)
+    return starts
+
+
+def _sentence_starts(text: str, lo: int, hi: int) -> list[int]:
+    """Offsets in (lo, hi] where a new sentence starts."""
+
+    starts = []
+    for match in _SENTENCE_END_RE.finditer(text, lo, hi):
+        after = match.end()
+        if after >= len(text) or after > hi:
+            continue
+        probe = after
+        while probe < len(text) and text[probe] in _SENTENCE_OPENERS:
+            probe += 1
+        if probe < len(text) and (text[probe].isupper() or text[probe].isdigit()):
+            starts.append(after)
+    return starts
+
+
+def _split_normalized_ranges(
+    text: str,
+    max_tokens: int,
+    boundary: str | None = None,
+    row_starts: Sequence[int] | None = None,
+) -> list[tuple[int, int]]:
+    """Split covering the input exactly once, preferring natural boundaries.
+
+    A split is forced only when the next word would exceed ``max_tokens``.  At that
+    point the latest natural boundary inside the current piece is used when one
+    exists: ``boundary="row"`` prefers the start of a table row (the real row starts in
+    ``row_starts`` when given, otherwise any line start); ``boundary="sentence"``
+    prefers the start of a sentence, provided the piece keeps at least
+    ``MIN_PROSE_PIECE_FRACTION`` of the budget.  Without a usable boundary the split
+    falls back to a word boundary, so a too-long row (or sentence) is still split.
+    """
 
     if not text:
         return []
@@ -392,6 +482,22 @@ def _split_normalized_ranges(text: str, max_tokens: int) -> list[tuple[int, int]
             raise ValueError(
                 "A single token exceeds max_tokens under the configured token estimator"
             )
+        if boundary == "row":
+            if row_starts is not None:
+                candidates = [position for position in row_starts if start < position <= split_at]
+            else:
+                candidates = _row_starts(text, start, split_at)
+        elif boundary == "sentence":
+            candidates = [
+                position
+                for position in _sentence_starts(text, start, split_at)
+                if approx_token_count(text[start:position])
+                >= MIN_PROSE_PIECE_FRACTION * max_tokens
+            ]
+        else:
+            candidates = []
+        if candidates:
+            split_at = candidates[-1]
         ranges.append((start, split_at))
         start = split_at
 
@@ -441,7 +547,10 @@ def _pieces_for_element(element: _PreparedElement, max_tokens: int) -> list[_Pie
     if not element.normalized_text.strip():
         return []
 
-    normalized_ranges = _split_normalized_ranges(element.normalized_text, max_tokens)
+    boundary = "row" if element.element_type == "table" else "sentence"
+    normalized_ranges = _split_normalized_ranges(
+        element.normalized_text, max_tokens, boundary=boundary, row_starts=element.row_starts
+    )
     normalized_ranges = _adjust_ranges_for_raw_mapping(
         normalized_ranges, element.normalized_char_to_raw_span
     )
@@ -713,7 +822,9 @@ def chunk_elements(
         "min_tokens": min_tokens,
         "token_estimator": "whitespace-word-count-times-1.3-floor-min-1",
         "text_joiner": "single-space",
-        "table_policy": "separate-and-split",
+        "table_policy": "separate-and-split-at-actual-row-boundaries",
+        "prose_split_policy": "prefer-sentence-boundary-min-0.4",
+        "small_chunk_merge_scope": "same-full-section-path",
     }
     config_sha256 = _sha256_object(config)
     chunker_spec = {
@@ -788,7 +899,7 @@ def chunk_elements(
             and chunk_type == "text"
             and merged_groups[-1][0] == "text"
             and current_tokens < min_tokens
-            and merged_groups[-1][1][0].section_path[:1] == pieces[0].section_path[:1]
+            and merged_groups[-1][1][0].section_path == pieces[0].section_path
         ):
             previous_type, previous_pieces = merged_groups[-1]
             trial_pieces = previous_pieces + pieces
